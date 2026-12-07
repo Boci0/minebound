@@ -66,11 +66,13 @@ pub struct Save {
     pub crucible: Option<CrucibleRelic>,
     /// semi-transparent performance overlays: bit 0 = FPS tracker, bit 1 = resource usage graph
     pub perf_hud: u8,
+    /// battle pace: 0 = Normal, 1 = Fast, 2 = Swift
+    pub speed: u8,
 }
 
 impl Default for Save {
     fn default() -> Save {
-        Save { unlocked: 1, best: vec![vec![0; HEROES.len()]; EXPEDITIONS.len()], volume: (6, 8), rules_seen: false, daily: (0, 0), endings: 0, deeds: 0, deeds_seen: 0, ore: 0, wagers: 0, wagers_on: 0, crucible: None, perf_hud: 0 }
+        Save { unlocked: 1, best: vec![vec![0; HEROES.len()]; EXPEDITIONS.len()], volume: (6, 8), rules_seen: false, daily: (0, 0), endings: 0, deeds: 0, deeds_seen: 0, ore: 0, wagers: 0, wagers_on: 0, crucible: None, perf_hud: 0, speed: 0 }
     }
 }
 
@@ -123,6 +125,7 @@ impl Save {
                     save.crucible = Some(CrucibleRelic { boons: [b0, b1], curse: c });
                 }
                 (Some("perf"), &[bits]) => save.perf_hud = (bits as u8) & 0b11,
+                (Some("speed"), &[n]) => save.speed = (n as u8).min(2),
                 // forge rites are gone: the ore spent on them comes back (60 each), once, as this line is not written again
                 (Some("alts"), &[have]) => save.ore += 60 * (have as u32 & ((1 << 10) - 1)).count_ones(),
                 (Some("best"), &[x, ref heroes @ ..]) if x < EXPEDITIONS.len() => {
@@ -146,6 +149,9 @@ impl Save {
         }
         if self.perf_hud != 0 {
             s += &format!("perf {}\n", self.perf_hud);
+        }
+        if self.speed != 0 {
+            s += &format!("speed {}\n", self.speed);
         }
         for (x, heroes) in self.best.iter().enumerate() {
             let list: Vec<String> = heroes.iter().map(|b| b.to_string()).collect();
@@ -313,6 +319,7 @@ mod tests {
         assert_eq!(s.record(0, 0, 3, true), None);
         s.volume = (3, 10);
         s.perf_hud = 0b11;
+        s.speed = 2;
         s.rules_seen = true;
         assert!(!Save::parse("rules 1\n").rules_seen, "a save that read the old rules sees the new ones");
         // a daily run keeps its day's result and touches neither bests nor unlocks
@@ -341,9 +348,10 @@ mod tests {
         assert_eq!(Save::parse(&s.text()), s);
         // a save from before the fourth hero still loads; the new hero starts fresh
         assert_eq!(Save::parse(&format!("best 0 {CLEARED} 2 {CLEARED}")).best[0], vec![CLEARED, 2, CLEARED, 0, 0]);
-        let junk = Save::parse("unlocked 99\nbest 0 1 x\nbest 77 1\nvolume 4\nnonsense");
+        let junk = Save::parse("unlocked 99\nbest 0 1 x\nbest 77 1\nvolume 4\nspeed 99\nnonsense");
         assert_eq!(junk.unlocked, EXPEDITIONS.len());
         assert_eq!(junk.volume, (6, 8));
+        assert_eq!(junk.speed, 2);
         assert_eq!(Save::parse("endings 255").endings, 7, "only endings that exist");
     }
 

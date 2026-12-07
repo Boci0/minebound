@@ -12,7 +12,7 @@ use macroquad::audio::{play_sound, PlaySoundParams, Sound};
 use macroquad::rand::gen_range;
 use macroquad::prelude::*;
 // named imports win over the prelude's glob: debug builds can be driven from a file
-use crate::ctl::{is_key_pressed, is_mouse_button_down, is_mouse_button_pressed};
+use crate::ctl::{is_key_down, is_key_pressed, is_mouse_button_down, is_mouse_button_pressed};
 
 const fn rgb(hex: u32) -> Color {
     Color::new(((hex >> 16) & 255) as f32 / 255.0, ((hex >> 8) & 255) as f32 / 255.0, (hex & 255) as f32 / 255.0, 1.0)
@@ -342,6 +342,8 @@ thread_local! {
     static VOLUME: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((6, 8)) };
     /// semi-transparent performance overlays: bit 0 = FPS tracker, bit 1 = resource usage graph
     static PERF_HUD: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    /// battle pace: 0 = Normal, 1 = Fast, 2 = Swift
+    static SPEED: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     static SETTINGS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// the rules sheet is up over the first battle
     static RULES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -379,6 +381,38 @@ pub fn perf_hud() -> u8 {
 
 pub fn set_perf_hud(bits: u8) {
     PERF_HUD.with(|p| p.set(bits & 0b11));
+}
+
+pub fn speed() -> u8 {
+    SPEED.with(|s| s.get())
+}
+
+pub fn set_speed(s: u8) {
+    SPEED.with(|x| x.set(s.min(2)));
+}
+
+fn pace_scale(s: u8) -> f32 {
+    match s {
+        1 => 0.58,
+        2 => 0.32,
+        _ => 1.0,
+    }
+}
+
+fn ai_step_delay(s: u8) -> f32 {
+    match s {
+        1 => 0.16,
+        2 => 0.07,
+        _ => 0.32,
+    }
+}
+
+fn speed_name(s: u8) -> &'static str {
+    match s {
+        1 => "Fast",
+        2 => "Swift",
+        _ => "Normal",
+    }
 }
 
 /// The game clock. Every animation runs on it, so slow motion slows everything at once.
@@ -4256,18 +4290,23 @@ fn rite_effects(sh: &Shot, c: &Combo, a: Vec2, z: Vec2, c2: Color) {
 /// Draws the battle and handles input. Returns true once it is over and the player clicks Continue.
 /// Game seconds a new wave takes to arrive; your input waits for it.
 const WAVE_IN: f64 = 1.4;
-/// Seconds a turn's banner stays up.
-const TURN_BANNER: f32 = 0.95;
+/// Seconds a turn's banner stays up, scaled by battle pace.
+fn turn_banner_dur() -> f32 {
+    0.95 * pace_scale(speed())
+}
 /// Seconds a rite's card is up before its bolt leaves: snappy for basics, theatrical for found rites.
 fn card_lead(lvl: usize, basic: bool) -> f32 {
-    if basic { 0.16 } else { 0.42 + 0.10 * lvl.saturating_sub(1) as f32 }
+    let base = if basic { 0.16 } else { 0.42 + 0.10 * lvl.saturating_sub(1) as f32 };
+    base * pace_scale(speed())
 }
 /// Seconds a rite's card stays up in all.
 fn card_dur(lvl: usize) -> f32 {
-    if lvl == 99 { 0.42 } else { card_lead(lvl, false) + 0.28 }
+    if lvl == 99 { 0.42 * pace_scale(speed()) } else { card_lead(lvl, false) + 0.28 * pace_scale(speed()) }
 }
 /// Seconds of quiet after a bolt lands before the next action starts.
-const SETTLE: f64 = 0.28;
+fn settle_dur() -> f64 {
+    0.28 * pace_scale(speed()) as f64
+}
 
 /// When the action that starts now actually gets the stage: once whatever is playing has finished.
 /// A change of `d` HP on side `s`, leaving it at `hp`: its floating number and the bar's step, both
@@ -4413,7 +4452,7 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
                         }
                     }
                     trace(|| format!("anim cast {name} by side {from}: card in {:.2}s, bolt {:.2}s, lands {:.2}s", start - now, t0 - now, lands_at(&shot) - now));
-                    fx.busy = lands_at(&shot) + SETTLE;
+                    fx.busy = lands_at(&shot) + settle_dur();
                     // your rite's voice as it is thrown; a miss or a blow on you sounds as it lands (a
                     // beat after the bolt's own pop, so they do not blur)
                     if !miss && from == 0 {
@@ -4561,9 +4600,10 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
         if changed {
             fx.turn = turn;
             if let Some(s) = turn {
+                let ps = pace_scale(speed()) as f64;
                 fx.banner.push((if s == 0 { "YOUR TURN" } else { "ENEMY TURN" }, if s == 0 { GOOD } else { BAD }, s, start, 0));
-                fx.turn_at = start + 0.35;
-                fx.busy = start + 0.7;
+                fx.turn_at = start + 0.35 * ps;
+                fx.busy = start + 0.7 * ps;
             }
         }
         changed && turn == Some(1)
@@ -4917,29 +4957,63 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
             fx.board_dir, fx.redeal_t, fx.chip_pop, fx.cast_kick, fx.enemy_cursor,
         )
     });
-    // precompute hovered lit hitting rite so the enemy's HP bar and break bar preview it cleanly this frame
-    let hover_dmg: i32 = if mine && drag.is_none() && !modal() {
-        let ready = b.ready(0);
-        let (basics, list): (Vec<&'static Combo>, Vec<&'static Combo>) = b.f[0].rite_list().into_iter().partition(|c| is_basic(c));
+    // precompute hovered lit hitting rite (honoring slotted gems), plus hovered rite's gem needs and
+    // any loose elements that can finish a partially-socketed rite
+    let free_stacks: Vec<Element> = free.iter().map(|&i| b.f[0].stacks[i]).collect();
+    let mut hover_dmg: i32 = 0;
+    let mut hover_needs: Option<(Vec<Element>, Vec<Element>, usize)> = None;
+    let mut partial_needs = [false; 5];
+    let (pre_basics, pre_list): (Vec<&'static Combo>, Vec<&'static Combo>) = b.f[0].rite_list().into_iter().partition(|c| is_basic(c));
+    for &c in &pre_list {
+        if let Some(slotted) = sockets.get(c.name).filter(|v| !v.is_empty()) {
+            let cost = b.f[0].cost(c);
+            let toll = b.f[0].toll(c);
+            let tolled = paid_toll(&cost, slotted);
+            let needs_any = tolled.len() < toll;
+            for &e in &b.f[0].elements {
+                if needs_any || count(&cost, e) > count(slotted, e) {
+                    partial_needs[e as usize] = true;
+                }
+            }
+        }
+    }
+    if drag.is_none() && !modal() {
         let rx = 880.0;
-        let mut dmg = 0;
-        for (k, &c) in basics.iter().enumerate() {
+        let me_ref = &b.f[0];
+        for (k, &c) in pre_basics.iter().enumerate() {
             let r = Rect::new(rx - 10.0 + k as f32 * 124.0, 278.0, 118.0, 42.0);
-            if r.contains(mouse()) && ready.iter().any(|x| std::ptr::eq(*x, c)) && b.hits(0, c) {
-                dmg = b.hit_damage(0, c);
+            if r.contains(mouse()) {
+                hover_needs = Some((me_ref.cost(c), vec![], 0));
+                let pay = (!b.wasted(0, c)).then(|| me_ref.payment(c, &free_stacks)).flatten();
+                if mine && pay.is_some() && b.hits(0, c) {
+                    hover_dmg = b.hit_damage(0, c);
+                }
             }
         }
-        let rh = (300.0 / list.len().max(1) as f32).min(75.0);
-        for (k, &c) in list.iter().enumerate() {
+        let rh = (300.0 / pre_list.len().max(1) as f32).min(75.0);
+        for (k, &c) in pre_list.iter().enumerate() {
             let r = Rect::new(rx - 10.0, 326.0 + k as f32 * rh, 370.0, rh);
-            if r.contains(mouse()) && ready.iter().any(|x| x.name == c.name) && b.hits(0, c) {
-                dmg = b.hit_damage(0, c);
+            if r.contains(mouse()) {
+                let slotted = sockets.get(c.name).cloned().unwrap_or_default();
+                let cost = me_ref.cost(c);
+                let toll = me_ref.toll(c);
+                let pay = if b.wasted(0, c) {
+                    None
+                } else if slotted.is_empty() {
+                    me_ref.payment(c, &free_stacks)
+                } else {
+                    let mut avail = Vec::with_capacity(free_stacks.len() + slotted.len());
+                    avail.extend_from_slice(&free_stacks);
+                    avail.extend_from_slice(&slotted);
+                    me_ref.payment_with_slotted(c, &avail, &slotted)
+                };
+                hover_needs = Some((cost, slotted, toll));
+                if mine && pay.is_some() && b.hits(0, c) {
+                    hover_dmg = b.hit_damage(0, c);
+                }
             }
         }
-        dmg
-    } else {
-        0
-    };
+    }
 
     // the enemy, alone at the top: name, life, and what it would throw if it fired now
     {
@@ -4950,19 +5024,36 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
         } else {
             stamped(&foe.name, 640.0 + shake[1], 186.0, 40.0, INK);
         }
+        let name_w = measure(&foe.name, 40.0).width.max(120.0);
+        if !modal() && drag.is_none() && Rect::new(640.0 + shake[1] - name_w / 2.0, 150.0, name_w, 40.0).contains(mouse()) {
+            let mut lines = vec![foe.desc.clone()];
+            let rites = foe.rite_list();
+            if !rites.is_empty() {
+                lines.push("Rites it can load:".into());
+                for c in rites {
+                    let cost_s = foe.cost(c).iter().map(|e| format!("{e:?}")).collect::<Vec<_>>().join("+");
+                    lines.push(format!("{} ({cost_s}): {}", foe_title(foe, c), foe.describe(c)));
+                }
+            }
+            tip_text(&foe.name, lines.join("\n"));
+        }
         rich_centered(&foe.desc, 640.0 + shake[1], 210.0, 15.0, MUTED);
         label("HP", ex, 236.0);
+        // HP loss preview accounts for shield soak (unless empty)
+        let hp_net_dmg = if hover_dmg > 0 && bar[1] > 0 {
+            let k = 1 + foe.mods.shield_block.max(0);
+            let soak = (foe.shield * k).min(hover_dmg).max(0);
+            (hover_dmg - soak).max(0)
+        } else {
+            0
+        };
+        if hp_net_dmg > 0 && hp_net_dmg >= bar[1] {
+            lively("LETHAL", ex + 34.0, 236.0, 15.0, BLOOD, Motion::Tremble);
+        }
         right(&format!("{} / {}", bar[1], foe.max_hp), ex + FOE.w, 236.0, 22.0, INK);
         let foe_hit_fl = (1.0 - (now - bar_flash[1]) as f32 / 0.14).clamp(0.0, 1.0);
         let foe_heal_fl = (1.0 - (now - heal_flash[1]) as f32 / 0.25).clamp(0.0, 1.0);
-        // HP loss preview accounts for shield soak (unless empty)
-        let hp_cut = if hover_dmg > 0 && bar[1] > 0 {
-            let k = 1 + foe.mods.shield_block.max(0);
-            let soak = (foe.shield * k).min(hover_dmg).max(0);
-            (hover_dmg - soak).max(0) as f32 / foe.max_hp.max(1) as f32
-        } else {
-            0.0
-        };
+        let hp_cut = hp_net_dmg as f32 / foe.max_hp.max(1) as f32;
         life(
             Rect::new(ex, 244.0, FOE.w, 12.0),
             bar[1] as f32 / foe.max_hp.max(1) as f32,
@@ -5054,11 +5145,22 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
         } else {
             label("ITS BOARD", PEEK.x, PEEK.y - 12.0);
         }
-        // its board signs follow the label, clear of the settings gear in the corner
+        // its board signs follow the label, clear of the settings gear in the corner; hover to scout each board
         let x0 = PEEK.x + measure("ITS BOARD", 15.0).width + 18.0;
         for (k, bd) in foe.boards.iter().enumerate() {
             let at = vec2(x0 + k as f32 * 20.0, PEEK.y - 17.0);
-            sign(bd.element, at, if k == foe.cur { 7.5 } else { 6.5 }, if k == foe.cur { INK } else { FAINT });
+            let bhot = !modal() && drag.is_none() && Rect::new(at.x - 9.0, at.y - 9.0, 18.0, 18.0).contains(mouse());
+            sign(bd.element, at, if k == foe.cur { 7.5 } else { 6.5 }, if k == foe.cur || bhot { INK } else { FAINT });
+            if bhot {
+                let (live, safe, faults) = (bd.live_count(), bd.safe_count(), bd.fault_count());
+                let head = format!("Enemy {:?} board{}", bd.element, if k == foe.cur { " (active)" } else { "" });
+                let body = format!(
+                    "{live} crystal{} ({safe} safe), {faults} fault{}.",
+                    if live == 1 { "" } else { "s" },
+                    if faults == 1 { "" } else { "s" }
+                );
+                tip_text(&head, body);
+            }
         }
         let peek = |i: usize| Rect::new(PEEK.x + (i % W) as f32 * 25.0, PEEK.y + (i / W) as f32 * 25.0, 23.0, 23.0);
         for (i, t) in fb.tiles.iter().enumerate() {
@@ -5310,9 +5412,11 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
             centered(&what, at.center().x, y - 10.0, 15.0, col);
         }
     }
-    // one tab per board under it, the current one smoothly underlined
+    // one tab per board under it, with live crystal counts and rite-synergy highlights
     let mut tx = BOARD.x;
-    let target_tab_x = BOARD.x + me.cur as f32 * 52.0;
+    const TAB_W: f32 = 54.0;
+    const TAB_STEP: f32 = 60.0;
+    let target_tab_x = BOARD.x + me.cur as f32 * TAB_STEP;
     let cur_tab_x = fx(|fx| {
         if fx.tab_x <= 0.0 {
             fx.tab_x = target_tab_x;
@@ -5323,41 +5427,101 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
     });
     for (k, bd) in me.boards.iter().enumerate() {
         let cur = k == me.cur;
-        let r = Rect::new(tx, 672.0, 44.0, 30.0);
+        let r = Rect::new(tx, 672.0, TAB_W, 30.0);
         let hot = mine && !cur && r.contains(mouse());
+        let (live, safe, faults) = (bd.live_count(), bd.safe_count(), bd.fault_count());
+        let missing_for_hover = hover_needs.as_ref().is_some_and(|(cost, slotted, _)| {
+            let req = count(cost, bd.element);
+            let have = count(&free_stacks, bd.element) + count(slotted, bd.element);
+            req > have
+        });
         if hot {
             block(r, CARD_HI);
         }
-        sign(bd.element, r.center() + vec2(5.0, if cur { -1.0 } else { 0.0 }), if cur { 9.5 } else { 9.0 }, if cur || hot { INK } else { MUTED });
+        if missing_for_hover {
+            outline(r, GOLD);
+        }
+        sign(bd.element, vec2(r.x + 24.0, r.center().y + if cur { -1.0 } else { 0.0 }), if cur { 9.0 } else { 8.5 }, if cur || hot || missing_for_hover { INK } else { MUTED });
         // keys 1-3 pick a board too; the faint number in the corner says which
         let key = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3].get(k).copied();
         if key.is_some() {
             // level with the sign, not raised above it
             text(&(k + 1).to_string(), r.x + 4.0, r.center().y + 4.0, 12.0, FAINT);
         }
+        let count_col = if live > 0 && safe == 0 {
+            BLOOD
+        } else if cur || hot {
+            INK
+        } else {
+            MUTED
+        };
+        right(&live.to_string(), r.right() - 4.0, r.center().y + 5.0, 13.0, count_col);
+        if !modal() && drag.is_none() && r.contains(mouse()) {
+            let mut body = format!(
+                "{live} crystal{} ({safe} safe), {faults} fault{}.",
+                if live == 1 { "" } else { "s" },
+                if faults == 1 { "" } else { "s" }
+            );
+            if live > 0 && safe == 0 {
+                body += "\nEvery crystal left causes a cave-in.";
+            }
+            if !cur {
+                body += &format!("\nClick or press {} to switch.", k + 1);
+            }
+            tip_text(&format!("{:?} board", bd.element), body);
+            tip_no_pin();
+        }
         if (hot && clicked()) || (mine && !cur && !modal() && key.is_some_and(is_key_pressed)) {
             swap = Some(k);
         }
-        tx += 52.0;
+        tx += TAB_STEP;
     }
-    draw_line(cur_tab_x + 4.0, 702.0, cur_tab_x + 40.0, 702.0, 2.0, INK);
+    draw_line(cur_tab_x + 4.0, 702.0, cur_tab_x + TAB_W - 4.0, 702.0, 2.0, INK);
     let ppop = (1.0 - (now - picks_pop[0]) as f32 / 0.25).clamp(0.0, 1.0);
     let pcol = if me.reveals_left > 0 { mix(GOLD, rgb(0xffffff), ppop * 0.7) } else { MUTED };
     right(&format!("{} picks left", me.reveals_left), BOARD.x + 6.0 * STEP - 2.0, 696.0 - ppop * 2.5, if me.reveals_left > 0 { 19.0 } else { 15.0 }, pcol);
 
-    // your stacks: drag a chip onto a rite's sockets; pops crisply when a flying gem arrives
+    // your stacks: drag a chip onto a rite's sockets; highlights gems needed by a hovered rite or partial socket
     for (j, &(e, n)) in held.iter().enumerate() {
         let base_r = chip(j);
         let n = n - usize::from(drag.is_some_and(|k| me.stacks[k] == e));
         let hot = mine && drag.is_none() && n > 0 && base_r.contains(mouse());
         let cpop = (1.0 - (now - chip_pop[e as usize]) as f32 / 0.24).clamp(0.0, 1.0);
         let r = scaled(base_r, 1.0 + 0.12 * (cpop * std::f32::consts::PI).sin());
+        let (hover_have, hover_short) = if let Some((cost, slotted, toll)) = &hover_needs {
+            let req = count(cost, e);
+            let avail = n + count(slotted, e);
+            if req > 0 {
+                (avail >= req, avail < req)
+            } else if *toll > 0 && n > 0 && paid_toll(cost, slotted).len() < *toll {
+                (true, false)
+            } else {
+                (false, false)
+            }
+        } else {
+            (false, false)
+        };
+        let finishes_partial = hover_needs.is_none() && n > 0 && partial_needs[e as usize];
+        let edge = if cpop > 0.1 {
+            rgb(0xffffff)
+        } else if hover_short {
+            BLOOD
+        } else if hover_have {
+            GOLD
+        } else if finishes_partial {
+            let pulse = 0.5 + 0.5 * (now as f32 * 5.0).sin();
+            mix(INK, GOLD, pulse)
+        } else if n > 0 {
+            INK
+        } else {
+            FAINT
+        };
         block(r, mix(if hot { CARD_HI } else { BG }, mix(INK, hue(e), 0.5), cpop * 0.28));
-        outline(r, if cpop > 0.1 { rgb(0xffffff) } else if n > 0 { INK } else { FAINT });
+        outline(r, edge);
         // the newest gem of this element bounces in
         let t = free.iter().filter(|&&k| me.stacks[k] == e).map(|&k| stack_t[0][k.min(15)]).fold(0.0, f64::max).max(chip_pop[e as usize]);
         sign(e, vec2(r.x + 20.0, r.center().y), 10.0 * if n > 0 { bounce(t) } else { 1.0 }, if n > 0 { el_color(e) } else { FAINT });
-        text(&n.to_string(), r.x + 38.0, r.center().y + 8.0, 22.0, if cpop > 0.2 { rgb(0xffffff) } else if n > 0 { INK } else { MUTED });
+        text(&n.to_string(), r.x + 38.0, r.center().y + 8.0, 22.0, if cpop > 0.2 { rgb(0xffffff) } else if hover_short { BLOOD } else if n > 0 { INK } else { MUTED });
         if drag.is_none() && base_r.contains(mouse()) {
             tip(element_tip(e));
             tip_no_pin();
@@ -5480,11 +5644,12 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
         }
     }
 
-    // the basics, then the rites found, on the right. Click one that is lit to cast it; gems dragged into
-    // a rite's sockets choose which it spends and stay reserved from basics and other rites.
+    // the basics, then the rites found, on the right. Click one that is lit (or press Q/W/E and A/S/D/F)
+    // to cast it; gems dragged into a rite's sockets choose which it spends and stay reserved.
     let rx = 880.0;
-    let free_stacks: Vec<Element> = free.iter().map(|&i| me.stacks[i]).collect();
-    let (basics, list): (Vec<&'static Combo>, Vec<&'static Combo>) = me.rite_list().into_iter().partition(|c| is_basic(c));
+    let ctrl_down = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+    let (basics, list) = (pre_basics, pre_list);
+    let basic_keys = [(KeyCode::Q, "Q"), (KeyCode::W, "W"), (KeyCode::E, "E")];
     for (k, &c) in basics.iter().enumerate() {
         let r = Rect::new(rx - 10.0 + k as f32 * 124.0, 278.0, 118.0, 42.0);
         let basic_pay = (!b.wasted(0, c)).then(|| me.payment(c, &free_stacks)).flatten();
@@ -5501,6 +5666,9 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
         let e = c.needs[0];
         sign(e, vec2(dr.x + 16.0, dr.y + 14.0), 7.0, if lit { el_color(e) } else { FAINT });
         text(c.name, dr.x + 30.0, dr.y + 20.0, 17.0, if lit { INK } else { MUTED });
+        if let Some((_, key_str)) = basic_keys.get(k) {
+            right(key_str, dr.right() - 7.0, dr.y + 15.0, 11.0, FAINT);
+        }
         let hit_info = b.hits(0, c).then(|| b.hit_steps(0, c));
         let line = match &hit_info {
             Some((d, _)) => format!("{d} dmg"),
@@ -5519,12 +5687,13 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
         if r.contains(mouse()) && is_mouse_button_pressed(MouseButton::Left) {
             trace(|| format!("  on {}: lit={lit} hot={hot} cast_taken={} clicked={}", c.name, cast.is_some(), clicked()));
         }
-        if hot && cast.is_none() && clicked() {
+        let key_hit = mine && !modal() && !ctrl_down && drag.is_none() && basic_keys.get(k).is_some_and(|(kc, _)| is_key_pressed(*kc));
+        if ((hot && clicked()) || (lit && key_hit)) && cast.is_none() {
             if let Some(paid) = basic_pay {
                 cast = Some((c, paid));
             }
-        } else if mine && !lit && drag.is_none() && r.contains(mouse()) && clicked() {
-            // say why instead of ignoring the click: each basic takes its own loose element
+        } else if mine && !lit && drag.is_none() && ((r.contains(mouse()) && clicked()) || key_hit) {
+            // say why instead of ignoring the click/hotkey: each basic takes its own loose element
             let why = if b.wasted(0, c) {
                 "FULL HP".into()
             } else if me.payment(c, &me.stacks).is_some() {
@@ -5532,7 +5701,8 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
             } else {
                 format!("NO {} GEM", format!("{e:?}").to_uppercase())
             };
-            fx(|fx| fx.floats.push((mouse(), why, MUTED, now, 22.0)));
+            let pos = if key_hit { dr.center() } else { mouse() };
+            fx(|fx| fx.floats.push((pos, why, MUTED, now, 22.0)));
             play(Sfx::Miss);
         }
     }
@@ -5545,7 +5715,8 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
     }
     // where a dragged gem may land: (row, rite, its cost)
     let mut targets: Vec<(Rect, &'static Combo, Vec<Element>)> = vec![];
-    for &c in &list {
+    let rite_keys = [(KeyCode::A, "A"), (KeyCode::S, "S"), (KeyCode::D, "D"), (KeyCode::F, "F")];
+    for (rk, &c) in list.iter().enumerate() {
         let (lvl, cost) = (me.level(c), me.cost(c));
         let slotted = sockets.get(c.name).cloned().unwrap_or_default();
         let rite_pay = if b.wasted(0, c) {
@@ -5571,6 +5742,9 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
             block(draw_r, CARD_HI);
         }
         draw_line(rx, y + rh, rx + 350.0, y + rh, 1.0, FAINT);
+        if let Some((_, key_str)) = rite_keys.get(rk) {
+            right(key_str, rx - 16.0, y + 28.0, 12.0, FAINT);
+        }
         let bright = lit || !slotted.is_empty();
         // one socket per gem the rite takes, right-aligned, then the toll sockets any gem fills;
         // compute their left edge first so title, brands, and reactions never collide with sockets
@@ -5644,6 +5818,22 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
                 (None, true) => sign(cost[j], sr.center(), 7.0, MUTED),
                 (None, false) => toll_sign(sr.center(), 7.0, MUTED),
             }
+            if drag.is_none() && !modal() && sr.contains(mouse()) {
+                match (gem_in, j < cost.len()) {
+                    (Some(e), _) => {
+                        tip_text(&format!("Slotted {e:?} gem"), "Click to return this gem to your stacks.".into());
+                        tip_no_pin();
+                    }
+                    (None, true) => {
+                        tip_text(&format!("{:?} socket", cost[j]), format!("Needs 1 {:?} gem. Drag one here, or click the rite when ready.", cost[j]));
+                        tip_no_pin();
+                    }
+                    (None, false) => {
+                        tip_text("Toll socket", "Extra cost from an expedition or pact toll. Any gem fills it; drag a gem here to choose which element pays.".into());
+                        tip_no_pin();
+                    }
+                }
+            }
             if let Some(e) = gem_in.filter(|_| mine && drag.is_none() && sr.contains(mouse())) {
                 block(sr, fade(INK, 0.15));
                 if clicked() {
@@ -5677,6 +5867,7 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
                 steps_tip(steps, d);
             }
         }
+        let rite_key_hit = mine && !modal() && !ctrl_down && drag.is_none() && rite_keys.get(rk).is_some_and(|(kc, _)| is_key_pressed(*kc));
         if let Some((e, at)) = unslot {
             // take a gem back out of its socket
             if let Some(v) = sockets.get_mut(c.name) {
@@ -5686,14 +5877,16 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
             }
             burst(at, 8, 110.0, 5.0, el_color(e));
             play(Sfx::Click);
-        } else if lit && over_row && !on_dmg_num && drag.is_none() && cast.is_none() && clicked() {
-            // a click on a lit rite casts it, honoring gems already slotted into its sockets
+        } else if lit && ((over_row && !on_dmg_num && clicked()) || rite_key_hit) && drag.is_none() && cast.is_none() {
+            // a click or hotkey on a lit rite casts it, honoring gems already slotted into its sockets
             if let Some(paid) = rite_pay {
                 cast = Some((c, paid));
                 tip_no_pin();
             }
-        } else if !lit && over_row && !on_dmg_num && drag.is_none() && clicked() {
-            fx(|fx| fx.floats.push((mouse(), "NOT ENOUGH GEMS".into(), MUTED, now, 22.0)));
+        } else if !lit && ((over_row && !on_dmg_num && clicked()) || rite_key_hit) && drag.is_none() {
+            let why = if b.wasted(0, c) { "FULL HP" } else { "NOT ENOUGH GEMS" };
+            let pos = if rite_key_hit { r.center() } else { mouse() };
+            fx(|fx| fx.floats.push((pos, why.into(), MUTED, now, 22.0)));
             play(Sfx::Miss);
         }
         targets.push((r, c, cost));
@@ -5748,7 +5941,14 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
     } else if mine && now - asked < 2.0 {
         right(&format!("{left} picks left. Space again ends the turn."), 1230.0, 708.0, 14.0, MUTED);
     }
-    let pass = button(Rect::new(880.0, 640.0, 350.0, 44.0), "End turn", mine, true) || space_ends;
+    let end_label = if left > 0 && me.mods.reveal_shield > 0 {
+        format!("End turn (+{} shield)", left * me.mods.reveal_shield)
+    } else if left > 0 {
+        format!("End turn ({left} pick{})", if left == 1 { "" } else { "s" })
+    } else {
+        "End turn".into()
+    };
+    let pass = button(Rect::new(880.0, 640.0, 350.0, 44.0), &end_label, mine, left <= 0) || space_ends;
     let was_mine = b.active == 0;
     if pass {
         b.end_turn();
@@ -5778,7 +5978,7 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
         if now >= fx(|fx| fx.busy) {
             *ai_timer += dt();
         }
-        if *ai_timer > 0.32 {
+        if *ai_timer > ai_step_delay(speed()) {
             *ai_timer = 0.0;
             b.ai_step();
         }
@@ -5797,7 +5997,7 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
         fx.sockets = sockets;
         fx.drag = drag;
     });
-    let dur = |lvl: usize| if lvl == 0 { TURN_BANNER } else { card_dur(lvl) };
+    let dur = |lvl: usize| if lvl == 0 { turn_banner_dur() } else { card_dur(lvl) };
     let (banner, flashed) = fx(|fx| {
         fx.banner.retain(|x| now - x.3 < dur(x.4) as f64);
         (fx.banner.iter().filter(|x| x.3 <= now).next_back().copied(), fx.flash)
@@ -6977,7 +7177,7 @@ fn summary(run: &Run, b: Option<&Battle>, won: bool, opened: Option<usize>) -> b
     // a beat crossing `at` this frame, for its sound
     let at_beat = |at: f32| dt() > 0.0 && t >= at && t - dt() < at;
     let appear = |at: f32| ((t - at) / 0.25).clamp(0.0, 1.0);
-    let r = scaled(Rect::new(330.0, 66.0, 620.0, 590.0), bounce(t0));
+    let r = scaled(Rect::new(330.0, 44.0, 620.0, 632.0), bounce(t0));
     plate(r, BG);
     // past the last floor's boss the run counts as won, even if an ending's floor ends it
     let past = run.floor >= FLOORS;
@@ -7012,10 +7212,48 @@ fn summary(run: &Run, b: Option<&Battle>, won: bool, opened: Option<usize>) -> b
         text(label, r.x + 60.0 + 30.0 * (1.0 - p), y, 20.0, fade(MUTED, p));
         right(value, r.right() - 60.0, y, 22.0, fade(INK, p));
     }
+    // rites built this run, popping in cleanly before the pacts
+    let rites_at = 1.45;
+    let rp = appear(rites_at);
+    text("Rites", r.x + 60.0, r.y + 358.0, 20.0, fade(MUTED, rp));
+    if run.held.is_empty() {
+        text("basics only", r.x + 132.0, r.y + 358.0, 16.0, fade(FAINT, rp));
+    } else if t >= rites_at {
+        let count_r = run.held.len().max(1);
+        let gap = 8.0;
+        let area_w = r.w - 192.0;
+        let pill_w = ((area_w - gap * (count_r - 1) as f32) / count_r as f32).min(140.0);
+        for (k, &id) in run.held.iter().enumerate() {
+            let at = rites_at + 0.08 * k as f32;
+            if t < at {
+                continue;
+            }
+            let c = &COMBOS[id];
+            let lvl = 1 + run.ups.iter().filter(|&&u| u == id).count();
+            let brands: Vec<&'static Brand> = run.brands.iter().filter(|b| b.0 == id).map(|b| &BRANDS[b.1]).collect();
+            let pr = scaled(Rect::new(r.x + 132.0 + k as f32 * (pill_w + gap), r.y + 338.0, pill_w, 28.0), bounce(t0 + at as f64));
+            let phot = pr.contains(mouse()) && !modal();
+            block(pr, if phot { CARD_HI } else { WELL });
+            outline(pr, if phot { INK } else if lvl >= MAX_LEVEL { GOLD } else { FAINT });
+            let tag = if brands.is_empty() { c.title(lvl).to_string() } else { format!("{} +{}", c.title(lvl), brands.len()) };
+            let col = if lvl > 1 { level_color(lvl) } else { INK };
+            let tw = measure(&tag, 13.0).width;
+            let sz = 13.0 * ((pr.w - 10.0) / tw).min(1.0);
+            centered(&tag, pr.center().x, pr.y + 19.0, sz, col);
+            if phot {
+                let mut body = rite_text(c, lvl, &brands);
+                if !brands.is_empty() {
+                    let bnames = brands.iter().map(|b| b.name).collect::<Vec<_>>().join(", ");
+                    body += &format!("\nBrands: {bnames}");
+                }
+                tip_text(c.title(lvl), body);
+            }
+        }
+    }
     // every pact the run gathered, popping in one by one; past 14, overflow into a clickable "+N" grid
     let n = run.charms.len();
-    let pacts_at = 1.5;
-    text(&format!("Pacts  {n}"), r.x + 60.0, r.y + 362.0, 20.0, fade(MUTED, appear(pacts_at)));
+    let pacts_at = 1.75;
+    text(&format!("Pacts  {n}"), r.x + 60.0, r.y + 398.0, 20.0, fade(MUTED, appear(pacts_at)));
     const END_SLOTS: usize = 14;
     let shown = if n > END_SLOTS { END_SLOTS - 1 } else { n };
     let step = 34.0f32.min((r.w - 120.0) / n.clamp(1, END_SLOTS) as f32);
@@ -7023,7 +7261,7 @@ fn summary(run: &Run, b: Option<&Battle>, won: bool, opened: Option<usize>) -> b
         let at = pacts_at + 0.15 + k as f32 * 0.06;
         if t >= at {
             let s = (step - 4.0) * bounce(t0 + at as f64);
-            let ir = Rect::new(r.x + 60.0 + k as f32 * step, r.y + 378.0, s, s);
+            let ir = Rect::new(r.x + 60.0 + k as f32 * step, r.y + 412.0, s, s);
             let ihot = ir.contains(mouse()) && !modal();
             charm_icon(id, ir, ((1.0 - (t - at) / 0.3).max(0.0)).max(if ihot { 0.35 } else { 0.0 }));
             if ihot {
@@ -7035,7 +7273,7 @@ fn summary(run: &Run, b: Option<&Battle>, won: bool, opened: Option<usize>) -> b
     }
     if shown < n && t >= pacts_at + 0.15 + shown as f32 * 0.06 {
         let s = step - 4.0;
-        more_slot(Rect::new(r.x + 60.0 + shown as f32 * step, r.y + 378.0, s, s), n - shown, &run.charms);
+        more_slot(Rect::new(r.x + 60.0 + shown as f32 * step, r.y + 412.0, s, s), n - shown, &run.charms);
     }
     let mut last = pacts_at + 0.15 + shown.min(END_SLOTS) as f32 * 0.06;
     // secret endings whose boss fell, counting a last fight just won
@@ -7045,7 +7283,7 @@ fn summary(run: &Run, b: Option<&Battle>, won: bool, opened: Option<usize>) -> b
             found.push(e);
         }
     }
-    let mut y = r.y + 460.0;
+    let mut y = r.y + 482.0;
     if !found.is_empty() {
         last += 0.35;
         if at_beat(last) {
@@ -7053,13 +7291,13 @@ fn summary(run: &Run, b: Option<&Battle>, won: bool, opened: Option<usize>) -> b
         }
         if t >= last {
             let k = bounce(t0 + last as f64);
-            lively_centered(if found.len() == 1 { "SECRET ENDING FOUND" } else { "SECRET ENDINGS FOUND" }, 640.0, r.y + 424.0, 16.0, GOLD, Motion::Wave);
+            lively_centered(if found.len() == 1 { "SECRET ENDING FOUND" } else { "SECRET ENDINGS FOUND" }, 640.0, r.y + 466.0, 16.0, GOLD, Motion::Wave);
             let names = found.iter().map(|&e| ENDINGS[e].name).collect::<Vec<_>>().join("  ·  ");
             // body size, below the display font's, so the size it pops in at measures the same
             let size = 18.0 * (540.0 / measure(&names, 18.0).width).min(1.0);
-            centered(&names, 640.0, r.y + 454.0, size * k, INK);
+            centered(&names, 640.0, r.y + 492.0, size * k, INK);
         }
-        y += 22.0;
+        y = r.y + 520.0;
     }
     if let Some(x) = opened {
         last += 0.35;
@@ -7069,11 +7307,11 @@ fn summary(run: &Run, b: Option<&Battle>, won: bool, opened: Option<usize>) -> b
         if t >= last {
             let k = bounce(t0 + last as f64);
             lively_centered("A NEW PATH OPENS", 640.0, y, 16.0, GOLD, Motion::Wave);
-            centered(EXPEDITIONS[x].name, 640.0, y + 32.0, 28.0 * k, INK);
+            centered(EXPEDITIONS[x].name, 640.0, y + 28.0, 26.0 * k, INK);
         }
     }
-    text(&format!("seed {}", run.seed), r.x + 24.0, r.bottom() - 18.0, 14.0, FAINT);
-    t >= last + 0.35 && button(Rect::new(520.0, r.bottom() - 70.0, 240.0, 44.0), "Back to the map", true, true)
+    text(&format!("seed {}", run.seed), r.x + 24.0, r.bottom() - 16.0, 14.0, FAINT);
+    t >= last + 0.35 && button(Rect::new(520.0, r.bottom() - 62.0, 240.0, 42.0), "Back to the map", true, true)
 }
 
 /// A button for use inside an open panel, where `button` ignores clicks.
@@ -7148,10 +7386,10 @@ pub fn rules() -> bool {
     let rows = [
         ("MINE", "Click crystals for gems (4 picks/turn). Neighbors crack; 3 cracks cave in for 10 damage."),
         ("VENT", "Click an empty tile to remove 1 crack from it and its neighbors."),
-        ("CAST", "Click a lit basic (flat) or found rite (buffed by pacts and surge)."),
+        ("CAST", "Click a lit basic (Q/W/E) or found rite (A/S/D/F). Basics stay flat; rites scale."),
         ("SURGE", "Each crystal mined adds +10% rite damage this turn."),
         ("BREAK", "Deal the foe's break threshold to halve its loaded attack."),
-        ("BOARDS", "Keys 1-3 swap element boards. Hover underlined words for details."),
+        ("SCOUT", "Keys 1-3 swap boards (tabs show crystal counts). Hover enemy name or boards to scout."),
     ];
     let text_w = 520.0;
     let mut total_h = 0.0;
@@ -7233,7 +7471,7 @@ pub fn settings() -> bool {
         let mp = modal_open_p();
         overlay();
         draw_rectangle(-2000.0, -2000.0, 5280.0, 5000.0, fade(OUT, 0.6 * mp));
-        let panel = Rect::new(400.0, 128.0 + (1.0 - mp) * 16.0, 480.0, 464.0);
+        let panel = Rect::new(400.0, 106.0 + (1.0 - mp) * 16.0, 480.0, 508.0);
         plate(panel, CARD);
         stamped("Settings", 640.0, panel.y + 50.0, 34.0, fade(INK, mp));
         right(&format!("v{}", crate::update::VERSION), panel.right() - 24.0, panel.y + 34.0, 13.0, fade(MUTED, mp));
@@ -7270,9 +7508,15 @@ pub fn settings() -> bool {
             }
         }
         PERF_HUD.with(|p| p.set(perf));
-        draw_line(panel.x + 36.0, panel.y + 306.0, panel.right() - 36.0, panel.y + 306.0, 1.0, FAINT);
+        let cur_speed = speed();
+        let sy = panel.y + 302.0;
+        text("Battle pace", panel.x + 36.0, sy + 24.0, 19.0, fade(INK, mp));
+        if panel_button(Rect::new(panel.right() - 136.0, sy, 100.0, 34.0), speed_name(cur_speed), cur_speed > 0, press) {
+            set_speed((cur_speed + 1) % 3);
+        }
+        draw_line(panel.x + 36.0, panel.y + 350.0, panel.right() - 36.0, panel.y + 350.0, 1.0, FAINT);
         // in-game updater row
-        let uy = panel.y + 322.0;
+        let uy = panel.y + 366.0;
         let st = crate::update::status();
         let (st_text, st_col, btn_label, btn_on, btn_primary) = match &st {
             crate::update::Status::Idle => ("Check GitHub Releases".to_string(), MUTED, "Check".to_string(), true, false),
@@ -7296,7 +7540,7 @@ pub fn settings() -> bool {
                 _ => {}
             }
         }
-        centered("M mutes everything.  N skips to the next song.", 640.0, panel.y + 392.0, 14.0, fade(MUTED, mp));
+        centered("M mutes everything.  N skips to the next song.", 640.0, panel.y + 436.0, 14.0, fade(MUTED, mp));
         if panel_button(Rect::new(panel.x + 50.0, panel.bottom() - 54.0, 180.0, 36.0), "How to play", false, press) {
             HOWTO.with(|h| h.set(true));
             SETTINGS.with(|s| s.set(false));
@@ -7373,5 +7617,18 @@ mod tests {
         for word in ["Power", "Shield", "Brittle", "Armor", "Thorns", "Evade", "Graze", "Burn", "Weak", "Duds"] {
             assert!(glossary(word).is_some(), "missing glossary tooltip for {word}");
         }
+    }
+
+    #[test]
+    fn battle_pace_scales_monotonically_and_clamps() {
+        assert_eq!(speed_name(0), "Normal");
+        assert_eq!(speed_name(1), "Fast");
+        assert_eq!(speed_name(2), "Swift");
+        assert!(pace_scale(0) > pace_scale(1) && pace_scale(1) > pace_scale(2) && pace_scale(2) > 0.0);
+        assert!(ai_step_delay(0) > ai_step_delay(1) && ai_step_delay(1) > ai_step_delay(2) && ai_step_delay(2) > 0.0);
+        set_speed(99);
+        assert_eq!(speed(), 2);
+        set_speed(0);
+        assert_eq!(speed(), 0);
     }
 }

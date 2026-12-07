@@ -238,6 +238,7 @@ async fn main() {
     let mut save = Save::load();
     ui::set_volume(save.volume);
     ui::set_perf_hud(save.perf_hud);
+    ui::set_speed(save.speed);
     if !ctl::on() {
         update::check();
     }
@@ -451,9 +452,10 @@ async fn main() {
         if ui::settings() {
             break;
         }
-        if ui::volume() != save.volume || ui::perf_hud() != save.perf_hud {
+        if ui::volume() != save.volume || ui::perf_hud() != save.perf_hud || ui::speed() != save.speed {
             save.volume = ui::volume();
             save.perf_hud = ui::perf_hud();
+            save.speed = ui::speed();
             save.store();
         }
         ui::end_frame();

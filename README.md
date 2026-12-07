@@ -54,8 +54,8 @@ full view.
 - **14 enemies**, each breaking one rule: armour, dodging, lifesteal, surge jamming, gem theft
   and more.
 - **Six expeditions**, from Shallow Mines to The Null, each harder than the last.
-- **One click to cast**: click a basic or a lit rite and it fires. You can still drag gems into a rite to choose which ones it spends.
-- **Built-in performance HUD & updater**: toggle semi-transparent FPS and CPU/GPU/RAM graphs and check/install GitHub releases directly from Settings.
+- **One click or hotkey to cast**: click a basic or a lit rite (or press `Q`/`W`/`E` and `A`/`S`/`D`/`F`) and it fires. Board tabs show live crystal counts, hovering a rite highlights needed gems and boards, and hovering an enemy scouts its full rite repertoire.
+- **Battle pace, performance HUD & updater**: switch between Normal, Fast and Swift combat pace, toggle semi-transparent FPS and CPU/GPU/RAM graphs, and check/install GitHub releases directly from Settings.
 - **Seeded runs**: replay any run exactly by its seed.
 
 ## Installation
@@ -99,18 +99,19 @@ same rules, and you can watch its board the whole time.
 | --- | --- |
 | Mine a crystal | Left click a crystal |
 | Dig a vent | Left click a tile without a crystal |
-| Switch board | Click a board tab under the board, or press 1 to 3 (free, any time in your turn) |
-| Cast a basic or a rite | Click it: it pays its gems from your gem row and fires |
+| Switch board | Click a board tab under the board (shows live crystal counts), or press 1 to 3 (free, any time in your turn) |
+| Cast a basic or a rite | Click it, or press `Q`/`W`/`E` (basics) and `A`/`S`/`D`/`F` (found rites) |
 | Socket a gem by dragging | Drag a gem from your gem row (bottom left) onto a rite; it fills the matching socket |
 | Take a gem back | Click the filled socket |
 | End your turn (unspent gems are kept) | End turn, or Space |
-| Explain a rule word | Hover any word that floats |
+| Scout enemy rites & boards | Hover the enemy's name (click to pin) or the board signs above `ITS BOARD` |
+| Explain a rule word or socket | Hover any underlined word, rite socket, or board tab |
 | Read your hero's trait | Hover your hero's name in battle |
 | Abandon the run | Retreat (top right, outside battle) |
 | Give up a battle (ends the run) | Surrender (bottom left, in battle) |
 | Sound on / off | M |
 | Next song | N |
-| Volume settings | Esc, or the gear icon |
+| Settings (volume, battle pace, HUD, updates) | Esc, or the gear icon |
 
 ![A battle: your board of crystals and cracked ground in the middle, the rites on the right, the enemy's board top right](docs/screenshots/battle.png)
 

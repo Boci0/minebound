@@ -154,6 +154,21 @@ impl Board {
         }
         live.len()
     }
+
+    /// How many live crystals remain on this board.
+    pub fn live_count(&self) -> usize {
+        (0..N).filter(|&i| self.live(i)).count()
+    }
+
+    /// How many live crystals can be mined right now without causing any cave-in.
+    pub fn safe_count(&self) -> usize {
+        (0..N).filter(|&i| self.live(i) && Board::around(i).all(|j| !self.standing(j) || self.tiles[j].crack + 1 < CAVE)).count()
+    }
+
+    /// How many standing tiles are one crack away from caving in.
+    pub fn fault_count(&self) -> usize {
+        (0..N).filter(|&i| self.standing(i) && self.tiles[i].crack + 1 >= CAVE).count()
+    }
 }
 
 #[cfg(test)]
@@ -230,5 +245,19 @@ mod tests {
         assert!(b.vent(8) && b.tiles[8].crack == 0 && b.tiles[2].crack == 0, "the same tile vents again");
         assert!(!b.vent(8), "but not with nothing left to ease");
         assert_eq!((0..N).filter(|&i| b.live(i)).count(), 1);
+    }
+
+    #[test]
+    fn board_counts_report_live_safe_and_faults() {
+        // crystal 0 touches 1 (fault) -> unsafe; crystal 14 (2,2) does not touch 21 (3,3) -> safe
+        let mut b = blank(&[0, 14, 35], &[(1, CAVE - 1), (21, CAVE - 1), (29, 1)]);
+        b.tiles[35].used = true;
+        assert_eq!(b.live_count(), 2);
+        assert_eq!(b.safe_count(), 1);
+        assert_eq!(b.fault_count(), 2);
+        // easing the fault next to crystal 0 makes it safe
+        assert!(b.prop(1));
+        assert_eq!(b.safe_count(), 2);
+        assert_eq!(b.fault_count(), 1);
     }
 }
