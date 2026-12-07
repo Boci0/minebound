@@ -1552,6 +1552,7 @@ fn glossary(word: &str) -> Option<(&'static str, &'static str)> {
         "weak" | "weaken" | "halved" => ("Weak", "Its rites deal half damage for the turns shown."),
         "shield" => ("Shield", "Soaks damage before HP. Half wears off as its owner's turn starts. Burn goes through."),
         "armor" => ("Armor", "Every hit on it deals this much less, down to 1."),
+        "thorns" => ("Thorns", "Every rite that hits it deals this much damage back to the attacker."),
         "evade" => ("Evade", "The first rite at it each turn misses. The gems are still spent."),
         "grazes" | "graze" => ("Graze", "The first rite at it each turn deals half damage."),
         "surge" => ("Surge", "+10% rite damage per step, up to 10. Mining adds a step; each rite spends one."),
@@ -7364,6 +7365,13 @@ mod tests {
         for s in 10..24 {
             assert_eq!(face(s as f32).2, (s as f32 * BODY_K) / face(s as f32).1 as f32);
             assert!((face(s as f32).2 - 1.0).abs() < 0.05);
+        }
+    }
+
+    #[test]
+    fn every_fighter_condition_label_has_a_glossary_tooltip() {
+        for word in ["Power", "Shield", "Brittle", "Armor", "Thorns", "Evade", "Graze", "Burn", "Weak", "Duds"] {
+            assert!(glossary(word).is_some(), "missing glossary tooltip for {word}");
         }
     }
 }
