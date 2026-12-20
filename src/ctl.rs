@@ -47,10 +47,20 @@ fn key(name: &str) -> Option<KeyCode> {
         "space" => Space,
         "enter" => Enter,
         "escape" | "esc" => Escape,
+        "tab" => Tab,
+        "up" => Up,
+        "down" => Down,
+        "left" => Left,
+        "right" => Right,
         "1" => Key1,
         "2" => Key2,
         "3" => Key3,
         "4" => Key4,
+        "5" => Key5,
+        "6" => Key6,
+        "7" => Key7,
+        "8" => Key8,
+        "9" => Key9,
         "a" => A,
         "b" => B,
         "d" => D,
@@ -178,6 +188,8 @@ mod tests {
         assert_eq!(parse("click 10 20").len(), 3);
         assert_eq!(parse("drag 0 0 120 0").len(), 15);
         assert_eq!(parse("ctrl w").len(), 2);
+        assert_eq!(parse("key tab").len(), 2);
+        assert_eq!(parse("key 7").len(), 2);
         assert!(parse("key nope").is_empty() && parse("click 1").is_empty() && parse("").is_empty());
         assert!(matches!(parse("move 5 6")[0], Step::Move(p) if p == vec2(5.0, 6.0)));
     }

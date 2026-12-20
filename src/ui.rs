@@ -781,7 +781,7 @@ fn draw_flying_gems() {
         let col = mix(INK, hue(e), 0.55);
         fx(|fx| {
             fx.chip_pop[e as usize] = now;
-            fx.floats.push((to - vec2(0.0, 16.0), "+1".into(), col, now, 18.0));
+            fx.floats.push((to + vec2(0.0, 20.0), "+1".into(), col, now, 18.0));
         });
         ring(to, 12.0, 34.0, 4, 0.0, 2.0, col, 0.22);
         burst(to, 8, 120.0, 4.0, col);
@@ -802,12 +802,69 @@ fn ambient_motes(count: usize, seed: f32, alpha: f32) {
     }
 }
 
+thread_local!(static NAV_IDX: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+fn nav_step(len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let mut i = NAV_IDX.with(|n| n.get()) % len;
+    if !modal() {
+        if is_key_pressed(KeyCode::Tab) || is_key_pressed(KeyCode::Right) || is_key_pressed(KeyCode::Down) {
+            i = (i + 1) % len;
+            play(Sfx::Click);
+        } else if is_key_pressed(KeyCode::Left) || is_key_pressed(KeyCode::Up) {
+            i = (i + len - 1) % len;
+            play(Sfx::Click);
+        }
+        NAV_IDX.with(|n| n.set(i));
+    }
+    i
+}
+
+fn nav_pick(len: usize, focused: usize) -> Option<usize> {
+    if len == 0 || modal() {
+        return None;
+    }
+    for (k, kc) in [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4].into_iter().enumerate() {
+        if k < len && is_key_pressed(kc) {
+            play(Sfx::Click);
+            return Some(k);
+        }
+    }
+    if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
+        play(Sfx::Click);
+        return Some(focused.min(len - 1));
+    }
+    None
+}
+
 /// Call when the screen changes: forgets the old screen's effects and fades the new one in.
 pub fn transition() {
     trace(|| "screen changes: effects cleared".into());
     clear_pinned_tips();
+    NAV_IDX.with(|n| n.set(0));
     let t = now();
     fx(|fx| *fx = Fx { fade: t, screen_t: t, ..Default::default() });
+}
+
+fn draw_cursor() {
+    macroquad::input::show_mouse(false);
+    let m = mouse();
+    if m.x < -8.0 || m.y < -8.0 || m.x > VIEW.x + 8.0 || m.y > VIEW.y + 8.0 {
+        return;
+    }
+    let s = if is_mouse_button_down(MouseButton::Left) { 0.88 } else { 1.0 };
+    let tip = m;
+    let left = m + vec2(0.0, 20.0 * s);
+    let notch = m + vec2(5.5 * s, 14.5 * s);
+    let right = m + vec2(14.0 * s, 14.0 * s);
+    draw_triangle(tip, left, notch, INK);
+    draw_triangle(tip, notch, right, INK);
+    draw_line(tip.x, tip.y, left.x, left.y, 1.5, OUT);
+    draw_line(left.x, left.y, notch.x, notch.y, 1.5, OUT);
+    draw_line(notch.x, notch.y, right.x, right.y, 1.5, OUT);
+    draw_line(right.x, right.y, tip.x, tip.y, 1.5, OUT);
 }
 
 pub fn end_frame() {
@@ -828,6 +885,8 @@ pub fn end_frame() {
         }
     }
     draw_perf_hud();
+    overlay();
+    draw_cursor();
 }
 
 /// Zero-dependency process CPU%, GPU% (PDH), and RAM MB (Private Working Set) sampler (2 Hz when enabled).
@@ -1695,10 +1754,19 @@ fn wrap(s: &str, w: f32, size: f32) -> Vec<String> {
 }
 
 fn tip_rect(t: &PinnedTip) -> Rect {
+    let below_basics = |pos: Vec2, h: f32| {
+        if pos.x >= 870.0 && pos.y >= 278.0 && pos.y <= 320.0 && 328.0 + h <= VIEW.y {
+            328.0
+        } else if pos.y + 20.0 + h > VIEW.y {
+            pos.y - 12.0 - h
+        } else {
+            pos.y + 20.0
+        }
+    };
     match t {
         PinnedTip::Steps { steps, pos } => {
             let h = 44.0 + steps.len() as f32 * 21.0;
-            Rect::new((pos.x + 16.0).min(VIEW.x - 330.0), if pos.y + 20.0 + h > VIEW.y { pos.y - 12.0 - h } else { pos.y + 20.0 }, 318.0, h)
+            Rect::new((pos.x + 16.0).min(VIEW.x - 330.0), below_basics(*pos, h), 318.0, h)
         }
         PinnedTip::Mark { mark, pos } => {
             let all = [Element::Ember, Element::Tide, Element::Gale, Element::Stone, Element::Spark];
@@ -1706,12 +1774,12 @@ fn tip_rect(t: &PinnedTip) -> Rect {
             let head = "Hit last by these. A rite with any other reacts:";
             let w = all.iter().map(|&e| 94.0 + measure(what(e), 15.0).width).fold(measure(head, 15.0).width, f32::max) + 28.0;
             let h = 84.0 + all.len() as f32 * 26.0;
-            Rect::new((pos.x + 16.0).min(VIEW.x - 12.0 - w), if pos.y + 20.0 + h > VIEW.y { pos.y - 12.0 - h } else { pos.y + 20.0 }, w, h)
+            Rect::new((pos.x + 16.0).min(VIEW.x - 12.0 - w), below_basics(*pos, h), w, h)
         }
         PinnedTip::Text { body, pos, .. } => {
             let lines: Vec<String> = body.split('\n').flat_map(|p| wrap(p, 290.0, 15.0)).collect();
             let h = 44.0 + lines.len() as f32 * 19.0;
-            Rect::new((pos.x + 16.0).min(VIEW.x - 330.0), if pos.y + 20.0 + h > VIEW.y { pos.y - 12.0 - h } else { pos.y + 20.0 }, 318.0, h)
+            Rect::new((pos.x + 16.0).min(VIEW.x - 330.0), below_basics(*pos, h), 318.0, h)
         }
     }
 }
@@ -2737,7 +2805,9 @@ pub fn title(deeds: u32) -> Option<Go> {
     centered("Mine your boards for power. Spend it before theirs spends you.", 640.0, 184.0, 20.0, MUTED);
     let mut go = None;
     let slide = |k: usize| (1.0 - stagger(t0, k, 0.05, 0.24)) * 14.0;
-    if button(Rect::new(540.0, 222.0 + slide(0), 200.0, 48.0), "Play", true, true) {
+    if button(Rect::new(540.0, 222.0 + slide(0), 200.0, 48.0), "Play", true, true)
+        || (!modal() && (is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space)))
+    {
         go = Some(Go::Play);
     }
     if button(Rect::new(540.0, 284.0 + slide(1), 200.0, 44.0), "Settings", true, false) {
@@ -4289,7 +4359,13 @@ fn rite_effects(sh: &Shot, c: &Combo, a: Vec2, z: Vec2, c2: Color) {
 
 /// Draws the battle and handles input. Returns true once it is over and the player clicks Continue.
 /// Game seconds a new wave takes to arrive; your input waits for it.
-const WAVE_IN: f64 = 1.4;
+fn wave_in() -> f64 {
+    1.4 * pace_scale(speed()) as f64
+}
+/// Game seconds before a felled enemy hands the stage over to the next wave.
+fn takeover_delay() -> f64 {
+    0.45 * pace_scale(speed()) as f64
+}
 /// Seconds a turn's banner stays up, scaled by battle pace.
 fn turn_banner_dur() -> f32 {
     0.95 * pace_scale(speed())
@@ -4338,7 +4414,7 @@ fn queued(now: f64) -> f64 {
 pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, ai_timer: &mut f32) -> bool {
     let (floor, charms) = (run.floor, &run.charms[..]);
     let over = b.over();
-    let intro = fx(|fx| fx.intro).filter(|t| now() - t < WAVE_IN);
+    let intro = fx(|fx| fx.intro).filter(|t| now() - t < wave_in());
     // your clicks wait for your turn's banner and for a felled enemy's replacement
     let mine = b.active == 0 && !over && intro.is_none() && fx(|fx| now() >= fx.turn_at && fx.fell.is_none());
     if is_mouse_button_pressed(MouseButton::Left) || is_mouse_button_released(MouseButton::Left) {
@@ -4414,7 +4490,7 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
                     if side == 0 {
                         fx.boom = Some(now);
                     }
-                    fx.busy = fx.busy.max(now + 0.5);
+                    fx.busy = fx.busy.max(now + 0.5 * pace_scale(speed()) as f64);
                 });
             }
             Event::Cast { from, name, element, miss, skill, master, dmg } => {
@@ -4553,8 +4629,13 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
             }
             Event::Burn { side, dmg } => {
                 let at = fx(|fx| fx.shots.iter().map(lands_at).chain(fx.boom).fold(now, f64::max));
-                fx(|fx| fx.pending_fx.push((at, DelayedFx::BurnTick { side })));
-                let _ = dmg;
+                let pos = STAND[side] + if side == 0 { vec2(150.0, -48.0) } else { vec2(-250.0, -38.0) };
+                fx(|fx| {
+                    fx.pending_fx.push((at, DelayedFx::BurnTick { side }));
+                    if dmg > 0 {
+                        fx.floats.push((pos, format!("BURN -{dmg}"), rgb(0xff8a4c), at, 22.0));
+                    }
+                });
             }
             Event::Thorns { side, dmg } => {
                 let at = fx(|fx| fx.shots.last().map_or(now, lands_at));
@@ -4758,7 +4839,7 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
             // the old enemy stays up until the blow that felled it lands
             fx.fallen = fallen_now;
             fx.fell = Some((at, 1));
-            fx.busy = fx.busy.max(at + WAVE_IN);
+            fx.busy = fx.busy.max(at + wave_in());
             trace(|| format!("anim wave {} -> {}: old enemy falls in {:.2}s", fx.wave, b.wave, at - now));
         }
         if over && !fx.ended {
@@ -4844,6 +4925,8 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
                     } else {
                         fx.pending_fx.push((at, DelayedFx::ShieldHit { side: s }));
                     }
+                } else if ds > 0 {
+                    fx.floats.push((STAND[s] + vec2(0.0, 24.0), format!("+{ds} shield"), rgb(0x6fb6ff), at, 22.0));
                 }
                 fx.due_shield[s].push((at, f.shield));
             }
@@ -4917,10 +5000,11 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
                 // enemy is announced once the dust settles; it takes over as it walks in
                 let wave = ["WAVE 2", "WAVE 3", "WAVE 4"][b.wave.saturating_sub(2).min(2)];
                 fx(|fx| {
-                    fx.takeover = Some(now + 0.45);
+                    let delay = takeover_delay();
+                    fx.takeover = Some(now + delay);
                     fx.intro = Some(now);
-                    fx.banner.push((wave, BAD, 1, now + 0.45, 1));
-                    fx.busy = fx.busy.max(now + WAVE_IN);
+                    fx.banner.push((wave, BAD, 1, now + delay, 1));
+                    fx.busy = fx.busy.max(now + wave_in());
                 });
             }
         }
@@ -4961,6 +5045,8 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
     // any loose elements that can finish a partially-socketed rite
     let free_stacks: Vec<Element> = free.iter().map(|&i| b.f[0].stacks[i]).collect();
     let mut hover_dmg: i32 = 0;
+    let mut hover_shield: i32 = 0;
+    let mut hover_heal: i32 = 0;
     let mut hover_needs: Option<(Vec<Element>, Vec<Element>, usize)> = None;
     let mut partial_needs = [false; 5];
     let (pre_basics, pre_list): (Vec<&'static Combo>, Vec<&'static Combo>) = b.f[0].rite_list().into_iter().partition(|c| is_basic(c));
@@ -4985,8 +5071,17 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
             if r.contains(mouse()) {
                 hover_needs = Some((me_ref.cost(c), vec![], 0));
                 let pay = (!b.wasted(0, c)).then(|| me_ref.payment(c, &free_stacks)).flatten();
-                if mine && pay.is_some() && b.hits(0, c) {
-                    hover_dmg = b.hit_damage(0, c);
+                if mine && pay.is_some() {
+                    if b.hits(0, c) {
+                        hover_dmg = b.hit_damage(0, c);
+                    }
+                    for eff in c.effects {
+                        match *eff {
+                            Effect::Shield(n) => hover_shield += n,
+                            Effect::Heal(n) => hover_heal += n,
+                            _ => {}
+                        }
+                    }
                 }
             }
         }
@@ -5008,8 +5103,17 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
                     me_ref.payment_with_slotted(c, &avail, &slotted)
                 };
                 hover_needs = Some((cost, slotted, toll));
-                if mine && pay.is_some() && b.hits(0, c) {
-                    hover_dmg = b.hit_damage(0, c);
+                if mine && pay.is_some() {
+                    if b.hits(0, c) {
+                        hover_dmg = b.hit_damage(0, c);
+                    }
+                    for eff in c.effects {
+                        match *eff {
+                            Effect::Shield(n) => hover_shield += n,
+                            Effect::Heal(n) => hover_heal += n,
+                            _ => {}
+                        }
+                    }
                 }
             }
         }
@@ -5221,6 +5325,12 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
         }
     }
 
+    // preview how much HP the enemy's loaded rite will cut through your current shield
+    let foe_loaded_dmg = if bar[1] > 0 && fallen.is_none() && !b.f[1].loaded.is_empty() {
+        b.loaded_damage()
+    } else {
+        0
+    };
     // you, on the left: name, life, conditions and your stacks, one chip per element
     let me = &b.f[0];
     let hx = 56.0 + shake[0];
@@ -5231,19 +5341,38 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
         tip_text(&head, me.desc.clone());
     }
     let low_hp = bar[0] * 100 <= me.max_hp.max(1) * 35;
+    let foe_net_dmg = if foe_loaded_dmg > 0 && bar[0] > 0 {
+        let k = 1 + me.mods.shield_block.max(0);
+        let soak = ((me.shield + hover_shield) * k).min(foe_loaded_dmg).max(0);
+        (foe_loaded_dmg - soak).max(0)
+    } else {
+        0
+    };
     label("HP", hx, 506.0);
+    if foe_net_dmg > 0 && foe_net_dmg >= bar[0] {
+        lively("LETHAL", hx + 34.0, 506.0, 15.0, BLOOD, Motion::Tremble);
+    }
     right(&format!("{} / {}", bar[0], me.max_hp), hx + 330.0, 506.0, 22.0, if low_hp { BLOOD } else { INK });
     let me_hit_fl = (1.0 - (now - bar_flash[0]) as f32 / 0.14).clamp(0.0, 1.0);
     let me_heal_fl = (1.0 - (now - heal_flash[0]) as f32 / 0.25).clamp(0.0, 1.0);
+    let me_threat_cut = foe_net_dmg as f32 / me.max_hp.max(1) as f32;
+    let me_bar = Rect::new(hx, 514.0, 330.0, 12.0);
     life(
-        Rect::new(hx, 514.0, 330.0, 12.0),
+        me_bar,
         bar[0] as f32 / me.max_hp.max(1) as f32,
         ghost[0] / me.max_hp.max(1) as f32,
         vis_shield[0] as f32 / me.max_hp.max(1) as f32,
         me_hit_fl,
         me_heal_fl,
-        0.0,
+        me_threat_cut,
     );
+    if hover_heal > 0 && bar[0] < me.max_hp {
+        let max_hp = me.max_hp.max(1) as f32;
+        let x0 = me_bar.x + me_bar.w * (bar[0] as f32 / max_hp).clamp(0.0, 1.0);
+        let gain = (hover_heal.min(me.max_hp - bar[0]) as f32 / max_hp) * me_bar.w;
+        let pulse = 0.4 + 0.4 * ((now as f32 * 8.0).sin() * 0.5 + 0.5);
+        block(Rect::new(x0, me_bar.y + 1.0, gain.max(2.0), me_bar.h - 2.0), fade(rgb(0x7bd88f), pulse));
+    }
     status_line(me, vis_shield[0], hx, 546.0);
     let held = by_element(&me.elements, free.iter().map(|&k| me.stacks[k]));
     let chip_step = 78.0f32.min(330.0 / held.len().max(1) as f32);
@@ -5262,7 +5391,7 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
             let tint = mix(INK, hue(*element), 0.5);
             stream(at, to, n, tint);
             if *side == 0 {
-                fx(|fx| fx.flying_gems.push(FlyingGem { element: *element, from: at, to, t0: now, dur: 0.24 }));
+                fx(|fx| fx.flying_gems.push(FlyingGem { element: *element, from: at, to, t0: now, dur: 0.24 * pace_scale(speed()) }));
                 let surge_pip = vec2(BOARD.x + 6.0 * STEP - 48.0 - (b.surge_cap(0) - b.f[0].surge).max(0) as f32 * 13.0, 311.0);
                 stream(at, surge_pip, 5, rgb(0xffe066));
                 anim(FX_SLASH, at, 66.0, 0.16, tint);
@@ -6016,8 +6145,14 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
         let slide = (1.0 - settle) * if basic_tag { 280.0 } else { 620.0 } * dir - (1.0 - a) * 140.0 * dir;
         let (size, band) = if lvl == 0 { (46.0, 64.0) } else if basic_tag { (36.0, 46.0) } else { (62.0 + 8.0 * up, 86.0 + 10.0 * up) };
         let cx = BOARD.x + W as f32 * STEP / 2.0 - 1.0;
-        // a turn banner crosses the board itself (no picks until it clears), so NEXT and SURGE stay readable
-        let mid = if lvl == 0 { BOARD.y + W as f32 * STEP / 2.0 } else { BOARD.y - 20.0 };
+        // keep compact basic banners inside the board top edge so SURGE stays readable
+        let mid = if lvl == 0 {
+            BOARD.y + W as f32 * STEP / 2.0
+        } else if basic_tag {
+            BOARD.y + 28.0
+        } else {
+            BOARD.y - 20.0
+        };
         let top = mid - band / 2.0;
         let wide = if basic_tag { (measure(name, size).width + 72.0).max(190.0) } else { (measure(name, size).width + 120.0).max(W as f32 * STEP + 80.0) };
         let bx = Rect::new(cx + slide - wide / 2.0, top, wide, band);
@@ -6236,7 +6371,8 @@ pub fn map_screen(run: &Run) -> Option<(usize, usize)> {
     status(run);
     text(&run.note, 48.0, 92.0, 19.0, GOLD_C);
     let open = run.choices();
-    let mut chosen = None;
+    let nav = nav_step(open.len());
+    let mut chosen = nav_pick(open.len(), nav).map(|k| open[k]);
     // each room's diamond and the label under it (a boss's name runs wider)
     let rooms: Vec<Rect> = (run.map.iter().enumerate())
         .flat_map(|(c, col)| col.iter().enumerate().map(move |(r, node)| (node_at(run, c, r), node.kind == NodeKind::Boss)))
@@ -6278,6 +6414,7 @@ pub fn map_screen(run: &Run) -> Option<(usize, usize)> {
         for (r, node) in col.iter().enumerate() {
             let p = node_at(run, c, r);
             let can = open.contains(&(c, r));
+            let focused = can && open.get(nav) == Some(&(c, r));
             let here = run.pos == Some((c, r));
             let done = !here && run.trail.contains(&(c, r));
             let boss = node.kind == NodeKind::Boss;
@@ -6292,9 +6429,12 @@ pub fn map_screen(run: &Run) -> Option<(usize, usize)> {
                 let pulse = (mt * 0.65).fract();
                 draw_poly_lines(p.x, p.y, 4, rad + 4.0 + pulse * 14.0, 0.0, 1.2, fade(BLOOD, (1.0 - pulse) * 0.4));
             }
-            draw_poly(p.x, p.y, 4, rad, 0.0, if here { INK } else if hot { CARD_HI } else { BG });
+            draw_poly(p.x, p.y, 4, rad, 0.0, if here { INK } else if hot || focused { CARD_HI } else { BG });
             let edge = if boss { BLOOD } else if can || here { INK } else if done { MUTED } else { fade(MUTED, 0.6) };
             draw_poly_lines(p.x, p.y, 4, rad, 0.0, if boss || can || here { 2.0 } else { 1.5 }, edge);
+            if focused {
+                draw_poly_lines(p.x, p.y, 4, rad + 6.0, 0.0, 1.5, GOLD);
+            }
             let icon = if boss { run.boss_def().sprite } else { node_look(node.kind) };
             let k = if boss { 24.0 } else { 17.0 };
             let bob = if can || here { (mt * 2.8 + c as f32 + r as f32).sin() * 1.6 } else { 0.0 };
@@ -6476,12 +6616,18 @@ pub fn pick(run: &Run, options: &[usize]) -> Option<usize> {
     let t0 = fx(|fx| fx.screen_t);
     stamped("Choose a pact", 640.0, 250.0, 40.0, INK);
     let mut chosen = None;
+    let nav = nav_step(options.len());
+    let key_pick = nav_pick(options.len(), nav);
     let x0 = 640.0 - (options.len() as f32 * 350.0 - 30.0) / 2.0;
     for (k, &id) in options.iter().enumerate() {
         let p = stagger(t0, k, 0.06, 0.26);
         let dy = (1.0 - p) * 26.0;
-        if charm_card(Rect::new(x0 + k as f32 * 350.0, 300.0 + dy, 320.0, 240.0), id, p > 0.5, &run.charms) {
+        let r = Rect::new(x0 + k as f32 * 350.0, 300.0 + dy, 320.0, 240.0);
+        if charm_card(r, id, p > 0.5, &run.charms) || (p > 0.5 && key_pick == Some(k)) {
             chosen = Some(id);
+        }
+        if k == nav && !modal() {
+            outline(Rect::new(r.x - 4.0, r.y - 4.0, r.w + 8.0, r.h + 8.0), GOLD);
         }
     }
     chosen
@@ -6666,17 +6812,24 @@ pub fn learn(run: &Run, offers: &[usize]) -> Option<Option<(usize, Option<usize>
         centered(sub, 640.0, 186.0, 18.0, MUTED);
         let (w, gap) = (300.0, 24.0);
         let x0 = 640.0 - (offers.len() as f32 * (w + gap) - gap) / 2.0;
+        let nav = nav_step(offers.len());
+        let key_pick = nav_pick(offers.len(), nav);
         let mut out = None;
         for (k, &id) in offers.iter().enumerate() {
             let sp = stagger(t0, k, 0.06, 0.26);
-            if rite_card(Rect::new(x0 + k as f32 * (w + gap), 220.0 + (1.0 - sp) * 26.0, w, 230.0), id, !modal() && sp > 0.5) {
+            let r = Rect::new(x0 + k as f32 * (w + gap), 220.0 + (1.0 - sp) * 26.0, w, 230.0);
+            if rite_card(r, id, !modal() && sp > 0.5) || (!modal() && sp > 0.5 && key_pick == Some(k)) {
                 play(Sfx::LevelUp);
                 if full {
                     LEARNING.with(|l| l.set(Some(id)));
+                    NAV_IDX.with(|n| n.set(0));
                     fx(|fx| fx.sub_t = now());
                 } else {
                     out = Some(Some((id, None)));
                 }
+            }
+            if k == nav && !modal() {
+                outline(Rect::new(r.x - 4.0, r.y - 4.0, r.w + 8.0, r.h + 8.0), GOLD);
             }
         }
         if button(Rect::new(540.0, 486.0, 200.0, 40.0), "Take none", !modal(), false) {
@@ -6690,14 +6843,19 @@ pub fn learn(run: &Run, offers: &[usize]) -> Option<Option<(usize, Option<usize>
     let ids = run.rites();
     let (w, gap) = (260.0, 20.0);
     let x0 = 640.0 - (ids.len() as f32 * (w + gap) - gap) / 2.0;
+    let nav = nav_step(ids.len());
+    let key_pick = nav_pick(ids.len(), nav);
     let mut done = None;
     for (k, &id) in ids.iter().enumerate() {
         let (c, lvl) = (&COMBOS[id], run.level(id));
         let sp = stagger(sub_t, k, 0.05, 0.24);
         let r = Rect::new(x0 + k as f32 * (w + gap), 220.0 + (1.0 - sp) * 24.0, w, 300.0);
-        if card(r, !modal() && sp > 0.5) {
+        if card(r, !modal() && sp > 0.5) || (!modal() && sp > 0.5 && key_pick == Some(k)) {
             done = Some(Some((chosen, Some(id))));
             play(Sfx::Click);
+        }
+        if k == nav && !modal() {
+            outline(Rect::new(r.x - 4.0, r.y - 4.0, r.w + 8.0, r.h + 8.0), GOLD);
         }
         let x = r.x + 20.0;
         text(c.title(lvl), x, r.y + 40.0, 24.0, INK);
@@ -7628,7 +7786,14 @@ mod tests {
         assert!(ai_step_delay(0) > ai_step_delay(1) && ai_step_delay(1) > ai_step_delay(2) && ai_step_delay(2) > 0.0);
         set_speed(99);
         assert_eq!(speed(), 2);
+        let w_swift = wave_in();
+        let t_swift = takeover_delay();
+        set_speed(1);
+        let w_fast = wave_in();
+        let t_fast = takeover_delay();
         set_speed(0);
         assert_eq!(speed(), 0);
+        assert!(wave_in() > w_fast && w_fast > w_swift && w_swift > 0.0);
+        assert!(takeover_delay() > t_fast && t_fast > t_swift && t_swift > 0.0);
     }
 }
