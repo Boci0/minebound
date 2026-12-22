@@ -839,7 +839,8 @@ impl Run {
             NodeKind::Elite => 25 + self.rng.below(10) as i32,
             _ => 18 + self.rng.below(7) as i32,
         };
-        let shards = base * (100 + m.shard_pct) / 100;
+        let swift = if b.turn <= b.waves + 1 { 6 } else { 0 };
+        let shards = (base + swift) * (100 + m.shard_pct) / 100;
         self.shards += shards;
         let xp = match kind {
             NodeKind::Boss => XP_BOSS,
@@ -856,10 +857,11 @@ impl Run {
         }
         // every battle ends at full HP: only the fight in front of you can kill you
         self.hp = self.max_hp();
+        let swift_note = if swift > 0 { " (swift)" } else { "" };
         self.note = if gained > 0 {
-            format!("Won the fight: +{shards} shards, +{xp} XP (Level {}!), HP restored.", self.hero_lvl)
+            format!("Won the fight{swift_note}: +{shards} shards, +{xp} XP (Level {}!), HP restored.", self.hero_lvl)
         } else {
-            format!("Won the fight: +{shards} shards, +{xp} XP, HP restored.")
+            format!("Won the fight{swift_note}: +{shards} shards, +{xp} XP, HP restored.")
         };
         match kind {
             NodeKind::Battle => self.after_node(),

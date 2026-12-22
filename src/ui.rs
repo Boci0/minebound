@@ -848,8 +848,153 @@ pub fn transition() {
     fx(|fx| *fx = Fx { fade: t, screen_t: t, ..Default::default() });
 }
 
+#[cfg(target_os = "windows")]
+fn install_native_cursor() -> bool {
+    use std::ffi::c_void;
+    #[repr(C)]
+    struct BitmapInfoHeader {
+        bi_size: u32,
+        bi_width: i32,
+        bi_height: i32,
+        bi_planes: u16,
+        bi_bit_count: u16,
+        bi_compression: u32,
+        bi_size_image: u32,
+        bi_x_pels_per_meter: i32,
+        bi_y_pels_per_meter: i32,
+        bi_clr_used: u32,
+        bi_clr_important: u32,
+    }
+    #[repr(C)]
+    struct IconInfo {
+        f_icon: i32,
+        x_hotspot: u32,
+        y_hotspot: u32,
+        hbm_mask: *mut c_void,
+        hbm_color: *mut c_void,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetActiveWindow() -> *mut c_void;
+        fn SetCursor(hcursor: *mut c_void) -> *mut c_void;
+        fn SetClassLongPtrW(hwnd: *mut c_void, index: i32, new_long: isize) -> isize;
+        fn CreateIconIndirect(piconinfo: *const IconInfo) -> *mut c_void;
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateDIBSection(
+            hdc: *mut c_void,
+            pbmi: *const BitmapInfoHeader,
+            usage: u32,
+            ppv_bits: *mut *mut c_void,
+            h_section: *mut c_void,
+            offset: u32,
+        ) -> *mut c_void;
+        fn CreateBitmap(width: i32, height: i32, planes: u32, bit_count: u32, bits: *const c_void) -> *mut c_void;
+        fn DeleteObject(obj: *mut c_void) -> i32;
+    }
+    const GCLP_HCURSOR: i32 = -12;
+    const S: usize = 32;
+    let in_tri = |px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32| {
+        let s1 = (px - bx) * (ay - by) - (ax - bx) * (py - by);
+        let s2 = (px - cx) * (by - cy) - (bx - cx) * (py - cy);
+        let s3 = (px - ax) * (cy - ay) - (cx - ax) * (py - ay);
+        let neg = s1 < 0.0 || s2 < 0.0 || s3 < 0.0;
+        let pos = s1 > 0.0 || s2 > 0.0 || s3 > 0.0;
+        !(neg && pos)
+    };
+    let inside = |x: f32, y: f32, pad: f32| {
+        let tip = (1.5 - pad * 0.4, 1.5 - pad * 0.4);
+        let left = (1.5 - pad, 21.5 + pad);
+        let notch = (7.0, 15.5 + pad * 0.4);
+        let right = (15.5 + pad, 15.0 + pad * 0.8);
+        in_tri(x, y, tip.0, tip.1, left.0, left.1, notch.0, notch.1)
+            || in_tri(x, y, tip.0, tip.1, notch.0, notch.1, right.0, right.1)
+    };
+    let mut mask = [0xffu8; S * S / 8];
+    let bmi = BitmapInfoHeader {
+        bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+        bi_width: S as i32,
+        bi_height: -(S as i32),
+        bi_planes: 1,
+        bi_bit_count: 32,
+        bi_compression: 0,
+        bi_size_image: (S * S * 4) as u32,
+        bi_x_pels_per_meter: 0,
+        bi_y_pels_per_meter: 0,
+        bi_clr_used: 0,
+        bi_clr_important: 0,
+    };
+    unsafe {
+        let hwnd = GetActiveWindow();
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        let hbm_color = CreateDIBSection(std::ptr::null_mut(), &bmi, 0, &mut bits, std::ptr::null_mut(), 0);
+        if hbm_color.is_null() || bits.is_null() {
+            return false;
+        }
+        let px = std::slice::from_raw_parts_mut(bits as *mut u32, S * S);
+        for y in 0..S {
+            for x in 0..S {
+                let (mut fill, mut edge) = (0u32, 0u32);
+                for sy in 0..2 {
+                    for sx in 0..2 {
+                        let (fx, fy) = (x as f32 + 0.25 + sx as f32 * 0.5, y as f32 + 0.25 + sy as f32 * 0.5);
+                        if inside(fx, fy, 0.0) {
+                            fill += 1;
+                        } else if inside(fx, fy, 1.35) {
+                            edge += 1;
+                        }
+                    }
+                }
+                let cov = fill + edge;
+                if cov > 0 {
+                    let a = (cov * 255 / 4) as u32;
+                    let r = (fill * 0xe8 + edge * 0x0a) / cov;
+                    let g = (fill * 0xe4 + edge * 0x0a) / cov;
+                    let b = (fill * 0xdc + edge * 0x0a) / cov;
+                    let pr = (r * a / 255) & 0xff;
+                    let pg = (g * a / 255) & 0xff;
+                    let pb = (b * a / 255) & 0xff;
+                    px[y * S + x] = (a << 24) | (pr << 16) | (pg << 8) | pb;
+                    if a >= 128 {
+                        mask[y * (S / 8) + (x / 8)] &= !(1 << (7 - (x % 8)));
+                    }
+                }
+            }
+        }
+        let mut ok = false;
+        let hbm_mask = CreateBitmap(S as i32, S as i32, 1, 1, mask.as_ptr() as *const c_void);
+        if !hbm_mask.is_null() {
+            let info = IconInfo { f_icon: 0, x_hotspot: 1, y_hotspot: 1, hbm_mask, hbm_color };
+            let hcur = CreateIconIndirect(&info);
+            let _ = DeleteObject(hbm_mask);
+            if !hcur.is_null() {
+                SetClassLongPtrW(hwnd, GCLP_HCURSOR, hcur as isize);
+                SetCursor(hcur);
+                ok = true;
+            }
+        }
+        let _ = DeleteObject(hbm_color);
+        ok
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn install_native_cursor() -> bool {
+    true
+}
+
 fn draw_cursor() {
-    macroquad::input::show_mouse(false);
+    if !crate::ctl::on() {
+        thread_local!(static INSTALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        if !INSTALLED.with(|i| i.get()) && install_native_cursor() {
+            INSTALLED.with(|i| i.set(true));
+        }
+        return;
+    }
     let m = mouse();
     if m.x < -8.0 || m.y < -8.0 || m.x > VIEW.x + 8.0 || m.y > VIEW.y + 8.0 {
         return;
@@ -4604,7 +4749,7 @@ pub fn battle_screen(b: &mut Battle, run: &Run, ending: Option<Option<usize>>, a
                 fx(|fx| {
                     fx.later.push((at, Sfx::Boom));
                     fx.pending_fx.push((at, DelayedFx::BreakBurst));
-                    fx.floats.push((STAND[1] + vec2(280.0, 40.0), "BROKEN".into(), BLOOD, at, 40.0));
+                    fx.floats.push((STAND[1] + vec2(280.0, 40.0), "BROKEN · +1 PICK".into(), BLOOD, at, 36.0));
                 });
                 quake_at(at, 14.0);
             }
@@ -6780,11 +6925,25 @@ pub fn brand(run: &Run, offers: &[usize]) -> Option<(usize, usize)> {
 thread_local!(static LEARNING: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
 
 /// A rite's card: its name, gems, what it does at level 1 and what mastering it adds.
-fn rite_card(r: Rect, id: usize, on: bool) -> bool {
+fn rite_card(r: Rect, id: usize, on: bool, held: &[usize]) -> bool {
     let c = &COMBOS[id];
     let hit = card(r, on);
     let x = r.x + 20.0;
     text(c.name, x, r.y + 40.0, 26.0, INK);
+    if !held.is_empty() {
+        let mut reacts: Vec<Element> = vec![];
+        for &e in c.needs {
+            if !reacts.contains(&e) && held.iter().any(|&h| !COMBOS[h].needs.contains(&e)) {
+                reacts.push(e);
+            }
+        }
+        if !reacts.is_empty() {
+            let tag = reacts.iter().map(|&e| react_word(e)).collect::<Vec<_>>().join(" · ");
+            let room = (r.right() - 18.0 - (x + c.needs.len() as f32 * 30.0 + 6.0)).max(40.0);
+            let sz = (13.0 * (room / measure(&tag, 13.0).width).min(1.0)).max(10.0);
+            right(&tag, r.right() - 18.0, r.y + 78.0, sz, ACCENT);
+        }
+    }
     for (j, &e) in c.needs.iter().enumerate() {
         gem(e, vec2(x + 12.0 + j as f32 * 30.0, r.y + 74.0), 11.0);
     }
@@ -6815,10 +6974,11 @@ pub fn learn(run: &Run, offers: &[usize]) -> Option<Option<(usize, Option<usize>
         let nav = nav_step(offers.len());
         let key_pick = nav_pick(offers.len(), nav);
         let mut out = None;
+        let held = run.rites();
         for (k, &id) in offers.iter().enumerate() {
             let sp = stagger(t0, k, 0.06, 0.26);
             let r = Rect::new(x0 + k as f32 * (w + gap), 220.0 + (1.0 - sp) * 26.0, w, 230.0);
-            if rite_card(r, id, !modal() && sp > 0.5) || (!modal() && sp > 0.5 && key_pick == Some(k)) {
+            if rite_card(r, id, !modal() && sp > 0.5, &held) || (!modal() && sp > 0.5 && key_pick == Some(k)) {
                 play(Sfx::LevelUp);
                 if full {
                     LEARNING.with(|l| l.set(Some(id)));

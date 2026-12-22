@@ -112,6 +112,7 @@ same rules, and you can watch its board the whole time.
 | Sound on / off | M |
 | Next song | N |
 | Settings (volume, battle pace, HUD, updates) | Esc, or the gear icon |
+| Title & menus (play, pact pick, map, rite learn) | `Enter`/`Space` to confirm, `Tab`/arrows to move focus, `1`-`4` to pick directly |
 
 ![A battle: your board of crystals and cracked ground in the middle, the rites on the right, the enemy's board top right](docs/screenshots/battle.png)
 

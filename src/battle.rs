@@ -1129,9 +1129,10 @@ impl Battle {
             if self.f[t].took >= self.f[t].break_at {
                 // a break blunts the load rather than stopping it: enemies always land something
                 self.f[t].broken = true;
+                self.f[0].reveals_left += 1;
                 self.events.push(Event::Break);
                 self.procs(a, &[("easy_break", self.f[a].mods.easy_break > 0)]);
-                self.log.push(format!("The loaded rites of {} crack: they will hit for half", self.f[t].name));
+                self.log.push(format!("The loaded rites of {} crack: they will hit for half (+1 pick)", self.f[t].name));
             }
         }
         let line = if hits { format!("{}: {name} for {dmg}", self.f[a].name) } else { format!("{}: {name}", self.f[a].name) };
@@ -1900,6 +1901,7 @@ mod tests {
         b.f[1].loaded = vec![combo("Conduction")];
         b.f[1].break_at = 30;
         b.f[0].stacks = vec![Ember, Gale];
+        let picks = b.f[0].reveals_left;
         assert!(b.cast(combo("Raze")));
         assert!(!b.f[1].loaded.is_empty() && b.f[1].took > 0, "not enough yet");
         b.f[0].stacks = vec![Ember, Gale, Stone, Ember, Gale, Stone];
@@ -1907,6 +1909,7 @@ mod tests {
             assert!(b.cast(combo("Upheaval")));
         }
         assert!(b.f[1].broken && b.events.iter().any(|e| matches!(e, Event::Break)));
+        assert_eq!(b.f[0].reveals_left, picks + 1, "breaking a load refunds +1 pick");
         let (hp, half) = (b.f[0].hp, b.loaded_damage());
         b.end_turn();
         assert!(half > 0 && b.f[0].hp == hp - half, "a broken load still fires, at half");
